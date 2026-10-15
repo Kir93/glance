@@ -217,6 +217,14 @@ export const register: Register = on => {
     return result
   })
 
+  // The engine pushes the figures when they move: after a turn, and when a limit moves while a
+  // long call or background work runs.
+  on('session.measure', async ($, e, next) => {
+    const result = await next(e)
+    await readUsage($).catch(() => undefined)
+    return result
+  })
+
   // `/clear`, `/resume` and `/branch` go on in another conversation, with no session.start: what
   // belonged to the last one goes. The figures follow at the next reading.
   on('session.end', async ($, e, next) => {

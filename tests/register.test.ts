@@ -806,6 +806,19 @@ describe('register', () => {
     }
   })
 
+  test('the limits move while a long call runs, as the session measures them', async ($, on) => {
+    mock.clock(on, { now: START })
+    let percentUsed = 41
+    session(on, { fiveHour: () => ({ percentUsed, resetsAt: '2026-10-06T02:15:00Z' }) })
+    on('session.measure', ($, e) => ({ changed: e.changed }))
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    percentUsed = 55
+    const rateLimits = [{ kind: 'five_hour', percentUsed, resetsAt: '2026-10-06T02:15:00Z' }]
+    await $.session.measure({ context: { tokens: 76_000, window: 200_000, percent: 38 }, rateLimits, changed: ['rateLimits'] })
+    expect(await shows($, /^55%$/)).toEqual([true, true])
+  })
+
   test('/clear drops what belonged to the last conversation', async ($, on) => {
     const clock = mock.clock(on, { now: START })
     session(on)
