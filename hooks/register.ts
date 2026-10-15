@@ -119,8 +119,10 @@ export const register: Register = on => {
     const result = await next(e)
     // A git command that cannot start or times out leaves git out; the clocks below still start.
     await Promise.all([readUsage($), readGit($).catch(() => undefined), readAgents($)])
+    // Git is read again each minute too, for what changed outside the session.
     $.clock.every(MINUTE, () => {
       void stamp($)
+      void readGit($).catch(() => undefined)
     })
     $.clock.every(AGENT_POLL, () => {
       void Promise.all([readAgents($), read($, background)])

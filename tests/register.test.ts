@@ -794,6 +794,21 @@ describe('register', () => {
     expect(await shows($, /^ 2m$/)).toEqual([true, true])
   })
 
+  test('idle, git is read again each minute, for what changed outside the session', async ($, on) => {
+    const clock = mock.clock(on, { now: START })
+    const repo: Repo = { status: ' M a.ts\n', remotes: 'abc123 commit\trefs/remotes/origin/main\n', ahead: '2\n' }
+    session(on, { repo })
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    expect(await shows($, /^ ↑2$/)).toEqual([true, true])
+    // Committed and pushed in another terminal.
+    Object.assign(repo, { status: '', ahead: '0\n' })
+    await clock.advance(60_000)
+    await clock.advance(SECOND)
+    expect(await shows($, /↑/)).toEqual([false, false])
+    expect(await shows($, /^ ✓$/)).toEqual([true, true])
+  })
+
   test('a label with line breaks stays on its row', async ($, on) => {
     mock.clock(on, { now: START })
     session(on)
