@@ -129,7 +129,9 @@ export const register: Register = on => {
     return result
   })
 
+  // The main loop's turn; a subagent's or a teammate's leaves this turn's count and the last error be.
   on('turn.start', async ($, e, next) => {
+    if (e.agentId) return next(e)
     await Promise.all([update($, activity, () => ({ ...NO_ACTIVITY, inTurn: true })), update($, apiError, () => null)])
       .then(() => publishStatus($))
       .catch(() => undefined)

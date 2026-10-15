@@ -764,4 +764,24 @@ describe('register', () => {
     await $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
     expect(lines.at(-1)).toBe('◔ 38% 124K left · ◑ 5h 41% ↻1:20 · ⎇ main ✓ · ▸ working #1')
   })
+
+  test("a subagent's turn leaves the main turn's count, its failures and the last API error be", async ($, on) => {
+    mock.clock(on, { now: START })
+    session(on)
+    on('classic.StopFailure', () => ({}))
+    on('tool.call', ($, e) => (e.tool === 'Bash' ? { result: 'exit 1', isError: true as const } : { result: {} }))
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    await $.turn.start({ text: 'Find auth code', turnId: 's1', agentId: 'sub' })
+    expect(await shows($, /^ #2$/, 140, true)).toEqual([true, true])
+    expect(await shows($, /^ ✗1$/, 140, true)).toEqual([true, true])
+
+    await $.classic.StopFailure({ error: 'overloaded' })
+    await $.turn.complete({ reason: 'error', answer: '', durationMs: 1, isAborted: false, turnId: 't1' })
+    await $.turn.start({ text: '', turnId: 's2', agentId: 'sub' })
+    expect(await shows($, /^✗ overloaded$/)).toEqual([true, true])
+  })
 })
