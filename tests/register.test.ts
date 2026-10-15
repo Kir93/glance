@@ -784,4 +784,13 @@ describe('register', () => {
     await $.turn.start({ text: '', turnId: 's2', agentId: 'sub' })
     expect(await shows($, /^✗ overloaded$/)).toEqual([true, true])
   })
+
+  test('a git command that fails at the start leaves the clocks running', async ($, on) => {
+    const clock = mock.clock(on, { now: START })
+    session(on, { agents: [{ id: 'sub', description: 'Find', type: 'Explore', status: 'running' }], repo: { hanging: ['status'] } })
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await clock.advance(2 * 60_000)
+    expect(await shows($, /^ 2m$/)).toEqual([true, true])
+  })
 })

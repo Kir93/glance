@@ -117,7 +117,8 @@ type Snapshot = {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    await Promise.all([readUsage($), readGit($), readAgents($)])
+    // A git command that cannot start or times out leaves git out; the clocks below still start.
+    await Promise.all([readUsage($), readGit($).catch(() => undefined), readAgents($)])
     $.clock.every(MINUTE, () => {
       void stamp($)
     })
@@ -144,7 +145,7 @@ export const register: Register = on => {
       await update($, activity, () => NO_ACTIVITY)
       const at = await $.clock.now()
       await update($, lastAnswerAt, () => at)
-      await Promise.all([readUsage($), readGit($), readAgents($)])
+      await Promise.all([readUsage($), readGit($).catch(() => undefined), readAgents($)])
     } else {
       const done = e.agentId
       await update($, loops, list => (list.some(l => l.id === done) ? list.filter(l => l.id !== done) : list))
