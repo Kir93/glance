@@ -819,6 +819,21 @@ describe('register', () => {
     expect(await shows($, /^55%$/)).toEqual([true, true])
   })
 
+  test('a compaction leaves the context it measured', async ($, on) => {
+    mock.clock(on, { now: START })
+    session(on)
+    const summary = [{ role: 'user' as const, text: 'Summary of the conversation so far', toolUses: [] }]
+    on('session.compact', () => ({ messages: summary, tokensAfter: 20_000 }))
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    // Worked out ahead of time, it installs nothing.
+    await $.session.compact({ trigger: 'precompute', messages: summary })
+    expect(await shows($, /^38%$/)).toEqual([true, true])
+    await $.session.compact({ trigger: 'manual', messages: summary })
+    expect(await shows($, /^10%$/)).toEqual([true, true])
+    expect(await shows($, /^ 180K left$/)).toEqual([true, true])
+  })
+
   test('/clear drops what belonged to the last conversation', async ($, on) => {
     const clock = mock.clock(on, { now: START })
     session(on)

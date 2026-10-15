@@ -225,6 +225,24 @@ export const register: Register = on => {
     return result
   })
 
+  // A compaction runs between turns (`/compact`, idle) or inside one: the context it leaves.
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    if (!e.agentId && e.trigger !== 'precompute' && 'tokensAfter' in result && result.tokensAfter !== undefined) {
+      const after = result.tokensAfter
+      await $.session
+        .usage()
+        .then(({ context: { window } }) =>
+          window > 0
+            ? update($, context, () => ({ percent: Math.round((after / window) * 100), left: Math.max(0, window - after) }))
+            : undefined,
+        )
+        .then(() => publishStatus($))
+        .catch(() => undefined)
+    }
+    return result
+  })
+
   // `/clear`, `/resume` and `/branch` go on in another conversation, with no session.start: what
   // belonged to the last one goes. The figures follow at the next reading.
   on('session.end', async ($, e, next) => {
