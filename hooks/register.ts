@@ -310,17 +310,17 @@ async function trackTodos($: EngineInterface, tool: string, input: Record<string
 
   if (tool === 'TodoWrite' && Array.isArray(input.todos)) {
     const list = (input.todos as Record<string, unknown>[]).map(
-      (t): GlanceTodo => ({ content: text(t.content), status: status(t.status) ?? 'pending' }),
+      (t): GlanceTodo => ({ content: oneLine(t.content), status: status(t.status) ?? 'pending' }),
     )
     await update($, todos, () => list)
   } else if (tool === 'TaskCreate') {
     const id = text((answered.result as { task?: { id?: unknown } } | undefined)?.task?.id)
-    const created: GlanceTodo = { id, content: text(input.subject) || text(input.description), status: 'pending' }
+    const created: GlanceTodo = { id, content: oneLine(input.subject) || oneLine(input.description), status: 'pending' }
     if (id) await update($, todos, list => [...list, created])
   } else if (tool === 'TaskUpdate') {
     const id = text(input.taskId)
     const next = status(input.status)
-    const subject = text(input.subject)
+    const subject = oneLine(input.subject)
     await update($, todos, list =>
       input.status === 'deleted'
         ? list.filter(t => t.id !== id)
@@ -347,11 +347,11 @@ async function trackBackground(
   }
 
   if (tool === 'Bash' && text(output.backgroundTaskId)) {
-    await start(text(output.backgroundTaskId), 'shell', text(input.description) || firstLine(input.command))
+    await start(text(output.backgroundTaskId), 'shell', oneLine(input.description) || firstLine(input.command))
   } else if (tool === 'Monitor' && text(output.taskId)) {
-    await start(text(output.taskId), 'monitor', text(input.description))
+    await start(text(output.taskId), 'monitor', oneLine(input.description))
   } else if (tool === 'Workflow' && text(output.taskId) && !text(output.error)) {
-    await start(text(output.taskId), 'workflow', text(output.workflowName))
+    await start(text(output.taskId), 'workflow', oneLine(output.workflowName))
   } else if (tool === 'TaskStop') {
     // The answer names the task stopped, also when the call named it otherwise.
     const id = text(output.task_id) || text(input.task_id) || text(input.shell_id)
@@ -774,7 +774,7 @@ function detailOf(tool: string, input: Record<string, unknown>) {
       return text(input.file_path).split('/').pop() || undefined
     case 'Grep':
     case 'Glob':
-      return text(input.pattern) || undefined
+      return oneLine(input.pattern) || undefined
     case 'Bash':
       return firstLine(input.command) || undefined
     case 'Agent':
@@ -787,6 +787,11 @@ function detailOf(tool: string, input: Record<string, unknown>) {
 
 function text(value: unknown) {
   return typeof value === 'string' ? value : ''
+}
+
+// A label drawn in one row: line breaks and runs of space become one space.
+function oneLine(value: unknown) {
+  return text(value).replace(/\s+/g, ' ').trim()
 }
 
 function firstLine(value: unknown) {

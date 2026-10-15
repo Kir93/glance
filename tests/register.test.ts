@@ -793,4 +793,16 @@ describe('register', () => {
     await clock.advance(2 * 60_000)
     expect(await shows($, /^ 2m$/)).toEqual([true, true])
   })
+
+  test('a label with line breaks stays on its row', async ($, on) => {
+    mock.clock(on, { now: START })
+    session(on)
+    on('tool.call', () => ({ result: {} }))
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'Fix auth\nthen add tests', status: 'in_progress', activeForm: 'Fixing' }] })
+    for (const surface of SURFACES) {
+      expect(await rowsOf($, surface, 140)).toEqual(['◔ 38% 124K left · ◑ 5h 41% ↻2:15 · ◔ 7d 20% ↻3d', '⎇ main ✓ · ☐ 0/1 Fix auth then add tests'])
+    }
+  })
 })
