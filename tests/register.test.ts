@@ -805,4 +805,22 @@ describe('register', () => {
       expect(await rowsOf($, surface, 140)).toEqual(['◔ 38% 124K left · ◑ 5h 41% ↻2:15 · ◔ 7d 20% ↻3d', '⎇ main ✓ · ☐ 0/1 Fix auth then add tests'])
     }
   })
+
+  test('/clear drops what belonged to the last conversation', async ($, on) => {
+    const clock = mock.clock(on, { now: START })
+    session(on)
+    on('tool.call', () => ({ result: {} }))
+    on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'Fix auth bug', status: 'in_progress', activeForm: 'Fixing' }] })
+    await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1' })
+    await clock.advance(55 * 60_000)
+    expect(await shows($, /^cache 5m$/)).toEqual([true, true])
+    expect(await shows($, /Fix auth bug/)).toEqual([true, true])
+
+    await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+    expect(await shows($, /cache|Fix auth bug|☐/)).toEqual([false, false])
+  })
 })

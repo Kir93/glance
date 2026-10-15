@@ -217,6 +217,25 @@ export const register: Register = on => {
     return result
   })
 
+  // `/clear`, `/resume` and `/branch` go on in another conversation, with no session.start: what
+  // belonged to the last one goes. The figures follow at the next reading.
+  on('session.end', async ($, e, next) => {
+    const result = await next(e)
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      await Promise.all([
+        update($, activity, () => NO_ACTIVITY),
+        update($, todos, () => []),
+        update($, loops, () => []),
+        update($, lastAnswerAt, () => null),
+        update($, lastPrompt, () => null),
+        update($, apiError, () => null),
+      ])
+        .then(() => publishStatus($))
+        .catch(() => undefined)
+    }
+    return result
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const snap = await snapshot($)
     if (e.props.hasSurvey || snap === null) return next(e)
