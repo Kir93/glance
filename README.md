@@ -28,6 +28,7 @@ repository first, then what is happening right now. Each line starts with what i
 | `◇ Explore 45s` | While subagents run: the agent type (or a count when several), and how long the oldest has been at it. |
 | `⧉ review-changes ×3 4m` | While a workflow runs: its name (or a count when several), how many of its agents are at work, and how long since the first started. |
 | `⧗ codex review 6m` | While background shells or monitors run: what (or a count when several), and how long the oldest has been running. |
+| `wake 12m` | While a `/loop` or another scheduled job waits to wake the session: the minutes until the first does. |
 | `☐ 2/5 Fix auth bug` | While a todo list or task list has unfinished items: progress and the item in progress. |
 
 | Symbol | Means |
@@ -46,6 +47,7 @@ repository first, then what is happening right now. Each line starts with what i
 | `◇` | Subagents at work. |
 | `⧉` `×` | A workflow, and how many of its agents are at work. |
 | `⧗` | Background shells and monitors. |
+| `wake` | The next time a `/loop` or a scheduled job wakes the session. |
 | `☐` | A todo or task list with items left. |
 | `…` | Text clipped to fit its line. |
 

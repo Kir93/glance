@@ -866,4 +866,57 @@ describe('register', () => {
     await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
     expect(await shows($, /cache|Fix auth bug|☐/)).toEqual([false, false])
   })
+
+  test('while a /loop waits to wake the session, the minutes until it does', async ($, on) => {
+    const clock = mock.clock(on, { now: START })
+    session(on)
+    on('classic.Stop', () => ({}))
+    on('tool.call', ($, e) => {
+      if (e.tool !== 'ScheduleWakeup') return { result: {} }
+      const delay = e.delaySeconds ?? 0
+      return { result: { scheduledFor: clock.now() + delay * SECOND, clampedDelaySeconds: delay, wasClamped: false, ...(e.stop ? { stopped: true } : {}) } }
+    })
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await $.tool.call({ tool: 'ScheduleWakeup', delaySeconds: 1200, reason: 'CI runs', prompt: '/loop check CI' })
+    expect(await shows($, /^wake $/)).toEqual([true, true])
+    expect(await shows($, /^20m$/)).toEqual([true, true])
+    await clock.advance(5 * 60_000)
+    expect(await shows($, /^15m$/)).toEqual([true, true])
+
+    // The loop ended.
+    await $.tool.call({ tool: 'ScheduleWakeup', stop: true })
+    expect(await shows($, /^wake $/)).toEqual([false, false])
+
+    // Scheduled again, then a Stop with nothing left to wake the session.
+    await $.tool.call({ tool: 'ScheduleWakeup', delaySeconds: 600, reason: 'CI runs', prompt: '/loop check CI' })
+    expect(await shows($, /^10m$/)).toEqual([true, true])
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [], session_crons: [] })
+    expect(await shows($, /^wake $/)).toEqual([false, false])
+  })
+
+  test('a /loop at a fixed interval counts down to its next run', async ($, on) => {
+    const clock = mock.clock(on, { now: START })
+    session(on)
+    on('classic.Stop', () => ({}))
+    on('tool.call', ($, e) => (e.tool === 'CronCreate' ? { result: { id: 'c1', humanSchedule: 'Every 5 minutes', recurring: true } } : { result: {} }))
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await clock.advance(60_000)
+    await $.tool.call({ tool: 'CronCreate', cron: '*/5 * * * *', prompt: 'check CI' })
+    expect(await shows($, /^wake $/)).toEqual([true, true])
+    expect(await shows($, /^4m$/)).toEqual([true, true])
+    // Past a run, the next one.
+    await clock.advance(5 * 60_000)
+    expect(await shows($, /^4m$/)).toEqual([true, true])
+    await $.tool.call({ tool: 'CronDelete', id: 'c1' })
+    expect(await shows($, /^wake $/)).toEqual([false, false])
+
+    // A Stop names what is still scheduled; the soonest counts.
+    const job = (id: string, schedule: string) => ({ id, schedule, recurring: true, prompt: 'check CI' })
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [], session_crons: [job('c2', '*/10 * * * *'), job('c3', '*/30 * * * *')] })
+    expect(await shows($, /^4m$/)).toEqual([true, true])
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [], session_crons: [] })
+    expect(await shows($, /^wake $/)).toEqual([false, false])
+  })
 })

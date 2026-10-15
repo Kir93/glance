@@ -19,6 +19,9 @@ export type GlanceBackground = {
   owner?: string
 }
 export type GlanceLoop = { id: string; isWorkflow: boolean }
+// A job that wakes the session later (CronCreate, a /loop at a fixed interval): its id and its
+// five-field cron expression, in local time.
+export type GlanceCron = { id: string; cron: string }
 // The main thread's last request: its prompt tokens, and the model that answered it.
 export type GlancePrompt = { tokens: number; model: string }
 
@@ -40,6 +43,9 @@ declare module 'claude-code' {
       // What the session has cost so far, in US dollars; null where the host keeps no ledger.
       cost: number | null
       apiError: string | null
+      // When a /loop's ScheduleWakeup wakes the session next, in `$.clock.now()`'s milliseconds.
+      wakeup: number | null
+      crons: GlanceCron[]
       now: number
     }
   }

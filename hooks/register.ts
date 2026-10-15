@@ -21,6 +21,7 @@ import type {
   GlanceBackground,
   GlanceCall,
   GlanceContext,
+  GlanceCron,
   GlanceGit,
   GlanceLimit,
   GlanceLoop,
@@ -43,6 +44,8 @@ const lastAnswerAt = atom({ plugin: 'glance', key: 'lastAnswerAt' } as const, nu
 const lastPrompt = atom({ plugin: 'glance', key: 'lastPrompt' } as const, null)
 const cost = atom({ plugin: 'glance', key: 'cost' } as const, null)
 const apiError = atom({ plugin: 'glance', key: 'apiError' } as const, null)
+const wakeup = atom({ plugin: 'glance', key: 'wakeup' } as const, null)
+const crons = atom({ plugin: 'glance', key: 'crons' } as const, [])
 const now = atom({ plugin: 'glance', key: 'now' } as const, 0)
 
 // Context is tight once 60% is gone and close to auto-compaction past 80%.
@@ -71,6 +74,8 @@ const CACHE_SHORT = 5 * MINUTE
 const CACHE_LONG = 60 * MINUTE
 const CACHE_TIGHT = 10 * MINUTE
 const CACHE_READ_BACK = 0.9
+// A cron job's next run is looked for this far ahead, a minute at a time; jobs expire after a week.
+const CRON_SPAN = 7 * 24 * 60
 const cacheTtl = atom({ plugin: 'glance', key: 'cacheTtl' } as const, CACHE_LONG)
 // The windows a limit is read from, and the name each shows under.
 const WINDOWS = { five_hour: '5h', seven_day: '7d', spend_limit: 'spend' } as const
@@ -111,6 +116,8 @@ type Snapshot = {
   ttl: number
   spent: number | null
   failure: string | null
+  wakeAt: number | null
+  jobs: GlanceCron[]
   at: number
 }
 
@@ -205,6 +212,16 @@ export const register: Register = on => {
         .then(() => publishStatus($))
         .catch(() => undefined)
     }
+    // What is still scheduled to wake the session; with nothing, no wakeup to count down to either.
+    const scheduled = e.session_crons
+    if (!e.agent_id && scheduled) {
+      await Promise.all([
+        update($, crons, () => scheduled.map((c): GlanceCron => ({ id: c.id, cron: c.schedule }))),
+        scheduled.length === 0 ? update($, wakeup, () => null) : undefined,
+      ])
+        .then(() => publishStatus($))
+        .catch(() => undefined)
+    }
     return result
   })
 
@@ -257,6 +274,7 @@ export const register: Register = on => {
         update($, lastAnswerAt, () => null),
         update($, lastPrompt, () => null),
         update($, apiError, () => null),
+        update($, wakeup, () => null),
       ])
         .then(() => publishStatus($))
         .catch(() => undefined)
@@ -296,7 +314,7 @@ export const register: Register = on => {
 }
 
 async function snapshot($: EngineInterface): Promise<Snapshot | null> {
-  const [ctx, windows, repo, act, running, list, tasks, judged, answeredAt, ttl, spent, failure, at] = await Promise.all([
+  const [ctx, windows, repo, act, running, list, tasks, judged, answeredAt, ttl, spent, failure, wakeAt, jobs, at] = await Promise.all([
     read($, context),
     read($, limits),
     read($, git),
@@ -309,10 +327,12 @@ async function snapshot($: EngineInterface): Promise<Snapshot | null> {
     read($, cacheTtl),
     read($, cost),
     read($, apiError),
+    read($, wakeup),
+    read($, crons),
     read($, now),
   ])
   const crew = judged.filter(l => l.isWorkflow).length
-  return ctx === null ? null : { ctx, windows, repo, act, running, list, tasks, crew, answeredAt, ttl, spent, failure, at }
+  return ctx === null ? null : { ctx, windows, repo, act, running, list, tasks, crew, answeredAt, ttl, spent, failure, wakeAt, jobs, at }
 }
 
 async function begin($: EngineInterface, tool: string, id: string | undefined, input: Record<string, unknown>) {
@@ -337,6 +357,7 @@ async function end($: EngineInterface, call: GlanceCall, tool: string, input: Re
   if (isAnswered(result)) {
     await trackTodos($, tool, input, result)
     await trackBackground($, tool, input, result)
+    await trackWakeup($, tool, input, result)
   }
   if (tool === 'Agent') await readAgents($)
   await readUsage($)
@@ -403,6 +424,25 @@ async function trackBackground(
     // The answer names the task stopped, also when the call named it otherwise.
     const id = text(output.task_id) || text(input.task_id) || text(input.shell_id)
     await endTasks($, t => t.id === id)
+  } else {
+    return
+  }
+  await publishStatus($)
+}
+
+// What wakes the session later: a /loop's ScheduleWakeup names when, or that it ended the loop;
+// CronCreate adds a job (a /loop at a fixed interval), CronDelete takes one away.
+async function trackWakeup($: EngineInterface, tool: string, input: Record<string, unknown>, answered: { result?: unknown }) {
+  const output = (answered.result ?? {}) as Record<string, unknown>
+  if (tool === 'ScheduleWakeup') {
+    const at = output.stopped === true || typeof output.scheduledFor !== 'number' ? null : output.scheduledFor
+    await update($, wakeup, () => at)
+  } else if (tool === 'CronCreate' && text(output.id) && text(input.cron)) {
+    const job: GlanceCron = { id: text(output.id), cron: text(input.cron) }
+    await update($, crons, jobs => [...jobs.filter(j => j.id !== job.id), job])
+  } else if (tool === 'CronDelete') {
+    const id = text(input.id)
+    await update($, crons, jobs => jobs.filter(j => j.id !== id))
   } else {
     return
   }
@@ -494,6 +534,7 @@ function liveLine(snap: Snapshot, isWorking: boolean) {
     agentsSegment(snap.running, snap.at),
     workflowSegment(snap.tasks, snap.crew, snap.at),
     backgroundSegment(snap.tasks, snap.at),
+    wakeupSegment(snap.wakeAt, snap.jobs, snap.at),
     todosSegment(snap.list),
   ].filter((s): s is Segment => Boolean(s))
 }
@@ -711,6 +752,45 @@ function backgroundSegment(tasks: GlanceBackground[], at: number): Segment | nul
       { text: ` ${age(at - oldest)}`, dim: true },
     ],
   }
+}
+
+// While a /loop or another job waits to wake the session: the minutes until the first does.
+function wakeupSegment(wakeAt: number | null, jobs: GlanceCron[], at: number): Segment | null {
+  const times = [wakeAt, ...jobs.map(j => nextRun(j.cron, at))].filter((t): t is number => t !== null && t > at)
+  if (times.length === 0) return null
+  return { key: 'wakeup', parts: [{ text: 'wake ', dim: true }, { text: `${Math.ceil((Math.min(...times) - at) / MINUTE)}m` }] }
+}
+
+// The first minute after `at`, in local time, that a five-field cron expression matches, within a
+// week; null for one it cannot read or that does not run that soon.
+function nextRun(cron: string, at: number) {
+  const [minute, hour, dayOfMonth, month, dayOfWeek, extra] = cron.trim().split(/\s+/)
+  if (!minute || !hour || !dayOfMonth || !month || !dayOfWeek || extra) return null
+  const t = new Date(at)
+  t.setSeconds(0, 0)
+  for (let i = 0; i < CRON_SPAN; i++) {
+    t.setMinutes(t.getMinutes() + 1)
+    const isDate = cronHolds(dayOfMonth, t.getDate(), 1, 31)
+    const isWeekday = cronHolds(dayOfWeek, t.getDay(), 0, 7) || (t.getDay() === 0 && cronHolds(dayOfWeek, 7, 0, 7))
+    // With both day fields set, either one matching is enough.
+    const isDay = dayOfMonth !== '*' && dayOfWeek !== '*' ? isDate || isWeekday : isDate && isWeekday
+    if (isDay && cronHolds(minute, t.getMinutes(), 0, 59) && cronHolds(hour, t.getHours(), 0, 23) && cronHolds(month, t.getMonth() + 1, 1, 12)) {
+      return t.getTime()
+    }
+  }
+  return null
+}
+
+// Whether a cron field (`*`, `5`, `1-5`, `*/15`, `0-30/10`, or a list of them) holds the value.
+function cronHolds(field: string, value: number, min: number, max: number) {
+  return field.split(',').some(item => {
+    const [range = '', every] = item.split('/')
+    const [from = '', to] = range.split('-')
+    const low = range === '*' ? min : Number(from)
+    const high = range === '*' ? max : to !== undefined ? Number(to) : every !== undefined ? max : low
+    const step = every === undefined ? 1 : Number(every)
+    return step > 0 && value >= low && value <= high && (value - low) % step === 0
+  })
 }
 
 // Shown only while something is left to do; a finished list disappears.
