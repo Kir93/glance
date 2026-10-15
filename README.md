@@ -29,7 +29,7 @@ repository first, then what is happening right now. Each line starts with what i
 | `⧉ review-changes ×3 4m` | While a workflow runs: its name (or a count when several), how many of its agents are at work, and how long since the first started. |
 | `⧗ codex review 6m` | While background shells or monitors run: what (or a count when several), and how long the oldest has been running. |
 | `wake 12m` | While a `/loop` or another scheduled job waits to wake the session: the minutes until the first does. |
-| `☐ 2/5 Fix auth bug` | While a todo list or task list has unfinished items: progress and the item in progress. |
+| `☐ 2/5 Fix auth bug` | While a todo list or task list has unfinished items: progress and the item in progress. Only in sessions that have the todo tools: Claude Code offers them on older models, and on newer ones with `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`. |
 
 | Symbol | Means |
 | --- | --- |
@@ -63,8 +63,10 @@ in `…`.
 glance is a Claude Code **mod**: a plugin whose behavior is a hooks module running inside the session. It reads the
 session's own figures (`$.session.usage()`) and lists the session's running agents. It watches tool calls as they
 pass, without holding them up, for the background work, workflows and todos they start or end. At the end of a
-turn, the `classic.Stop` hook input names the background work still in flight, and `classic.StopFailure` names the
-API error that ended it. When files may have changed it runs read-only `git` commands: `status --porcelain`,
+turn, the `classic.Stop` hook input names the background work still in flight and any wakeup still scheduled, and
+`classic.StopFailure` names the API error that ended it. `session.measure` brings the limits as they move,
+`session.compact` the context a compaction leaves, and `session.end` a `/clear`, after which the last conversation's
+todos and timers go. When files may have changed, and once a minute, it runs read-only `git` commands: `status --porcelain`,
 `for-each-ref --count=1 refs/remotes`, `rev-list --count HEAD --not --remotes` and `diff --shortstat HEAD`. Nothing
 in the session says how long the prompt cache lives, five minutes or an hour, so glance takes it to be an hour and
 learns from the token counts of the session's own requests: when a turn starts between five minutes and an hour after
