@@ -29,6 +29,8 @@ declare module 'claude-code' {
   interface PluginState {
     glance: {
       context: GlanceContext | null
+      // The window auto-compaction runs at, in tokens, as the breakdown last reported it; null until read.
+      compactWindow: number | null
       limits: Shaped<GlanceLimit[]>
       git: Shaped<GlanceGit | null>
       activity: Shaped<GlanceActivity>

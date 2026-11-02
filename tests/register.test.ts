@@ -1,4 +1,4 @@
-import type { AgentInfo, On, RenderNode, SessionRateLimit, TurnUsage } from 'claude-code'
+import type { AgentInfo, On, RenderNode, SessionContextBreakdown, SessionContextUsage, SessionRateLimit, TurnUsage } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
@@ -69,15 +69,25 @@ function session(
     fiveHour = () => ({ percentUsed: 41, resetsAt: '2026-10-06T02:15:00Z' }),
     rateLimits,
     repo = {},
-  }: { agents?: AgentInfo[]; fiveHour?: () => Reading; rateLimits?: () => SessionRateLimit[]; repo?: Repo } = {},
+    context = { tokens: 76_000, window: 200_000, percent: 38 },
+    compactWindow,
+  }: {
+    agents?: AgentInfo[]
+    fiveHour?: () => Reading
+    rateLimits?: () => SessionRateLimit[]
+    repo?: Repo
+    context?: SessionContextUsage
+    // The window auto-compaction runs at, as the breakdown reports it; left out, no breakdown.
+    compactWindow?: () => number
+  } = {},
 ) {
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/work/app' }))
   on('session.surfaces', () => ({ value: ['terminal', 'desktop'] }))
-  on('session.usage', () => ({
+  on('session.usage', ($, e) => ({
     value: {
       startedAt: START,
-      context: { tokens: 76_000, window: 200_000, percent: 38 },
+      context: e.breakdown && compactWindow ? { ...context, breakdown: breakdownAt(compactWindow()) } : context,
       rateLimits: rateLimits?.() ?? [
         { kind: 'five_hour', ...fiveHour() },
         { kind: 'seven_day', percentUsed: 20, resetsAt: '2026-10-09T00:00:00Z' },
@@ -90,6 +100,23 @@ function session(
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
 }
+
+// A breakdown measured against the given window, with nothing itemized.
+const breakdownAt = (window: number): SessionContextBreakdown => ({
+  categories: [],
+  totalTokens: 0,
+  maxTokens: window,
+  rawMaxTokens: window,
+  autocompactSource: 'settings',
+  percentage: 0,
+  gridRows: [],
+  model: 'opus',
+  memoryFiles: [],
+  mcpTools: [],
+  agents: [],
+  isAutoCompactEnabled: true,
+  apiUsage: null,
+})
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -847,6 +874,40 @@ describe('register', () => {
     await $.session.compact({ trigger: 'manual', messages: summary })
     expect(await shows($, /^10%$/)).toEqual([true, true])
     expect(await shows($, /^ 180K left$/)).toEqual([true, true])
+  })
+
+  test('a compaction window under the model\'s is what the context is measured against', async ($, on) => {
+    mock.clock(on, { now: START })
+    let compactWindow = 400_000
+    session(on, { context: { tokens: 300_000, window: 1_000_000, percent: 30 }, compactWindow: () => compactWindow })
+    const summary = [{ role: 'user' as const, text: 'Summary of the conversation so far', toolUses: [] }]
+    on('session.compact', () => ({ messages: summary, tokensAfter: 40_000 }))
+    on('classic.PostModelSwitch', () => ({}))
+    on('classic.ConfigChange', () => ({}))
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    expect(await shows($, /^75%$/)).toEqual([true, true])
+    expect(await shows($, /^ 100K left$/)).toEqual([true, true])
+    await $.session.compact({ trigger: 'manual', messages: summary })
+    expect(await shows($, /^10%$/)).toEqual([true, true])
+
+    // The window is read again only when the model or the settings may have moved it.
+    compactWindow = 1_000_000
+    await $.classic.PostModelSwitch({
+      from_model: 'claude-opus-5-5',
+      to_model: 'claude-opus-5-5[1m]',
+      requested_model: 'opus[1m]',
+      source: 'command',
+      context_tokens: 300_000,
+      prompt_cache_warm: true,
+      cache_ttl: '1h',
+      estimated_cache_write_usd: 0,
+      pricing: 'catalog',
+    })
+    expect(await shows($, /^30%$/)).toEqual([true, true])
+    compactWindow = 500_000
+    await $.classic.ConfigChange({ source: 'user_settings' })
+    expect(await shows($, /^60%$/)).toEqual([true, true])
   })
 
   test('/clear drops what belonged to the last conversation', async ($, on) => {

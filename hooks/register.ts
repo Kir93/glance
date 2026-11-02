@@ -29,6 +29,7 @@ import type {
 } from '../types'
 
 const context = atom({ plugin: 'glance', key: 'context' } as const, null)
+const compactWindow = atom({ plugin: 'glance', key: 'compactWindow' } as const, null)
 // Tagged since the limits carry pace samples, so a reload over older code's value starts empty.
 const limits = atom({ plugin: 'glance', key: 'limits' } as const, [], { shape: 'samples' })
 // Tagged since git carries the unpushed and line counts, so a reload over older code's value starts empty.
@@ -124,6 +125,7 @@ type Snapshot = {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
+    await update($, compactWindow, () => null)
     // A git command that cannot start or times out leaves git out; the clocks below still start.
     await Promise.all([readUsage($), readGit($).catch(() => undefined), readAgents($)])
     // Git is read again each minute too, for what changed outside the session.
@@ -244,6 +246,19 @@ export const register: Register = on => {
     return result
   })
 
+  // Another model or other settings may move the window auto-compaction runs at: it is read again.
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    const result = await next(e)
+    await rereadCompactWindow($).catch(() => undefined)
+    return result
+  })
+
+  on('classic.ConfigChange', async ($, e, next) => {
+    const result = await next(e)
+    await rereadCompactWindow($).catch(() => undefined)
+    return result
+  })
+
   // A compaction runs between turns (`/compact`, idle) or inside one: the context it leaves.
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
@@ -251,7 +266,8 @@ export const register: Register = on => {
       const after = result.tokensAfter
       await $.session
         .usage()
-        .then(({ context: { window } }) =>
+        .then(({ context: { window: model } }) => gaugeWindow($, model))
+        .then(window =>
           window > 0
             ? update($, context, () => ({ percent: Math.round((after / window) * 100), left: Math.max(0, window - after) }))
             : undefined,
@@ -543,9 +559,11 @@ async function readUsage($: EngineInterface) {
   // Taken first: a reading is never newer than this.
   const at = await $.clock.now()
   const usage = await $.session.usage()
-  const { window } = usage.context
-  const used = usage.context.tokens ?? 0
-  const percent = usage.context.percent ?? (window > 0 ? Math.round((used / window) * 100) : 0)
+  const { window: model, tokens, percent: given } = usage.context
+  const window = await gaugeWindow($, model)
+  const used = tokens ?? 0
+  // The engine's percentage is of the model's window; under a smaller one it is worked out here.
+  const percent = window === model && given !== undefined ? given : window > 0 ? Math.round((used / window) * 100) : 0
   const nextContext: GlanceContext = { percent, left: Math.max(0, window - used) }
 
   await update($, context, () => nextContext)
@@ -563,6 +581,27 @@ async function readUsage($: EngineInterface) {
     }),
   )
   await stamp($)
+}
+
+// The window the context is measured against: the model's, or the smaller one auto-compaction runs
+// at (the settings, the environment or the account set it). Finding that one estimates the whole
+// breakdown, so it is kept until the model or the settings change.
+async function gaugeWindow($: EngineInterface, model: number) {
+  const known = await read($, compactWindow)
+  if (known !== null) return Math.min(model, known)
+  // A breakdown that fails leaves the model's window, and is tried again at the next reading.
+  const raw = await $.session
+    .usage({ breakdown: 'summary' })
+    .then(u => u.context.breakdown?.rawMaxTokens)
+    .catch(() => undefined)
+  if (raw === undefined || raw <= 0) return model
+  await update($, compactWindow, () => raw)
+  return Math.min(model, raw)
+}
+
+async function rereadCompactWindow($: EngineInterface) {
+  await update($, compactWindow, () => null)
+  await readUsage($)
 }
 
 // The window's samples with this reading added. A reset or a drop in the figure starts them over.
