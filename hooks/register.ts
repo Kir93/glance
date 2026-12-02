@@ -41,7 +41,7 @@ const agents = atom({ plugin: 'glance', key: 'agents' } as const, [])
 const todos = atom({ plugin: 'glance', key: 'todos' } as const, [])
 const background = atom({ plugin: 'glance', key: 'background' } as const, [])
 const loops = atom({ plugin: 'glance', key: 'loops' } as const, [])
-const lastAnswerAt = atom({ plugin: 'glance', key: 'lastAnswerAt' } as const, null)
+const lastSentAt = atom({ plugin: 'glance', key: 'lastSentAt' } as const, null)
 const lastPrompt = atom({ plugin: 'glance', key: 'lastPrompt' } as const, null)
 const cost = atom({ plugin: 'glance', key: 'cost' } as const, null)
 const apiError = atom({ plugin: 'glance', key: 'apiError' } as const, null)
@@ -68,9 +68,10 @@ const PACE_MIN_GAP = 10 * MINUTE
 const PACE_MIN_RISE = 1
 const PACE_STEP = MINUTE
 const PACE_KEEP = 60 * MINUTE
-// The prompt cache lives five minutes or an hour past the last answer, taken to be an hour until a
-// turn after a pause between the two shows which; its last ten minutes are tight. A first request
-// that reads back this much of the last prompt found the cache.
+// The prompt cache lives five minutes or an hour from when the last answered request was sent (the
+// API starts its clock there, not at the answer), taken to be an hour until a turn after a pause
+// between the two shows which; its last ten minutes are tight. A first request that reads back this
+// much of the last prompt found the cache.
 const CACHE_SHORT = 5 * MINUTE
 const CACHE_LONG = 60 * MINUTE
 const CACHE_TIGHT = 10 * MINUTE
@@ -113,7 +114,7 @@ type Snapshot = {
   list: GlanceTodo[]
   tasks: GlanceBackground[]
   crew: number
-  answeredAt: number | null
+  sentAt: number | null
   ttl: number
   spent: number | null
   failure: string | null
@@ -154,8 +155,6 @@ export const register: Register = on => {
     const result = await next(e)
     if (!e.agentId) {
       await update($, activity, () => NO_ACTIVITY)
-      const at = await $.clock.now()
-      await update($, lastAnswerAt, () => at)
       await Promise.all([readUsage($), readGit($).catch(() => undefined), readAgents($)])
     } else {
       const done = e.agentId
@@ -167,8 +166,9 @@ export const register: Register = on => {
     return result
   })
 
-  // The main thread's requests, forwarded untouched and read once answered: the first after a pause
-  // tells how long the prompt cache lives.
+  // The main thread's requests, forwarded untouched and read once answered: each answered one starts
+  // the prompt cache's clock over from when it was sent, and the first after a pause tells how long
+  // the cache lives.
   on('turn.step', async function* ($, e, next) {
     const sentAt = $.clock.now().catch(() => null)
     const result = yield* next(e)
@@ -287,7 +287,7 @@ export const register: Register = on => {
         update($, activity, () => NO_ACTIVITY),
         update($, todos, () => []),
         update($, loops, () => []),
-        update($, lastAnswerAt, () => null),
+        update($, lastSentAt, () => null),
         update($, lastPrompt, () => null),
         update($, apiError, () => null),
         update($, wakeup, () => null),
@@ -330,7 +330,7 @@ export const register: Register = on => {
 }
 
 async function snapshot($: EngineInterface): Promise<Snapshot | null> {
-  const [ctx, windows, repo, act, running, list, tasks, judged, answeredAt, ttl, spent, failure, wakeAt, jobs, at] = await Promise.all([
+  const [ctx, windows, repo, act, running, list, tasks, judged, sentAt, ttl, spent, failure, wakeAt, jobs, at] = await Promise.all([
     read($, context),
     read($, limits),
     read($, git),
@@ -339,7 +339,7 @@ async function snapshot($: EngineInterface): Promise<Snapshot | null> {
     read($, todos),
     read($, background),
     read($, loops),
-    read($, lastAnswerAt),
+    read($, lastSentAt),
     read($, cacheTtl),
     read($, cost),
     read($, apiError),
@@ -348,7 +348,7 @@ async function snapshot($: EngineInterface): Promise<Snapshot | null> {
     read($, now),
   ])
   const crew = judged.filter(l => l.isWorkflow).length
-  return ctx === null ? null : { ctx, windows, repo, act, running, list, tasks, crew, answeredAt, ttl, spent, failure, wakeAt, jobs, at }
+  return ctx === null ? null : { ctx, windows, repo, act, running, list, tasks, crew, sentAt, ttl, spent, failure, wakeAt, jobs, at }
 }
 
 async function begin($: EngineInterface, tool: string, id: string | undefined, input: Record<string, unknown>) {
@@ -484,17 +484,20 @@ async function judgeLoop($: EngineInterface, agentId: string) {
   if (judged.isWorkflow) await publishStatus($)
 }
 
-// A main-thread request was answered. The first of a turn begun between five minutes and an hour
-// after the last answer tells how long the cache lives: on the same model, with a prompt that grew
-// from the last one (not compacted), reading the last prompt back means an hour, writing it anew five
-// minutes. Another reason the cache missed reads as five minutes until a later turn reads it back.
+// A main-thread request was answered: the cache's clock now runs from when it was sent. The first of
+// a turn sent between five minutes and an hour after the last answered request was tells how long
+// the cache lives: on the same model, with a prompt that grew from the last one (not compacted),
+// reading the last prompt back means an hour, writing it anew five minutes. Another reason the cache
+// missed reads as five minutes until a later turn reads it back.
 async function learnCache($: EngineInterface, index: number, usage: TurnUsage | null, sentAt: number | null) {
   if (!usage) return
   const tokens = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
-  const [before, answeredAt] = await Promise.all([read($, lastPrompt), read($, lastAnswerAt)])
+  const [before, lastSent] = await Promise.all([read($, lastPrompt), read($, lastSentAt)])
   await update($, lastPrompt, () => ({ tokens, model: usage.model }))
-  if (index !== 0 || !before || answeredAt === null || sentAt === null) return
-  const idle = sentAt - answeredAt
+  if (sentAt === null) return
+  await update($, lastSentAt, () => sentAt)
+  if (index !== 0 || !before || lastSent === null) return
+  const idle = sentAt - lastSent
   if (idle <= CACHE_SHORT || idle > CACHE_LONG || usage.model !== before.model || tokens < before.tokens) return
   const ttl = usage.cache_read_input_tokens >= before.tokens * CACHE_READ_BACK ? CACHE_LONG : CACHE_SHORT
   await update($, cacheTtl, () => ttl)
@@ -538,7 +541,7 @@ function stateLine(snap: Snapshot, isWorking: boolean) {
     ...snap.windows.map(w => limitSegment(w, snap.at)),
     snap.windows.length === 0 ? costSegment(snap.spent) : null,
     isWorking ? null : apiErrorSegment(snap.failure),
-    isWorking ? null : cacheSegment(snap.answeredAt, snap.ttl, snap.at),
+    isWorking ? null : cacheSegment(snap.sentAt, snap.ttl, snap.at),
   ].filter((s): s is Segment => Boolean(s))
 }
 
@@ -715,9 +718,9 @@ function apiErrorSegment(failure: string | null): Segment | null {
 
 // While idle, once the prompt cache is about to go: its last minutes in yellow, then cold in red.
 // With time to spare there is nothing to act on, so nothing shows.
-function cacheSegment(answeredAt: number | null, ttl: number, at: number): Segment | null {
-  if (answeredAt === null) return null
-  const left = answeredAt + ttl - at
+function cacheSegment(sentAt: number | null, ttl: number, at: number): Segment | null {
+  if (sentAt === null) return null
+  const left = sentAt + ttl - at
   if (left >= CACHE_TIGHT) return null
   const part: Part =
     left <= 0 ? { text: 'cache cold', color: 'red' } : { text: `cache ${Math.ceil(left / MINUTE)}m`, color: 'yellow' }

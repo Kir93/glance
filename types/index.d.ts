@@ -38,7 +38,9 @@ declare module 'claude-code' {
       todos: GlanceTodo[]
       background: GlanceBackground[]
       loops: GlanceLoop[]
-      lastAnswerAt: number | null
+      // When the main thread's last answered request was sent, in `$.clock.now()`'s milliseconds: the
+      // prompt cache's clock runs from there.
+      lastSentAt: number | null
       lastPrompt: GlancePrompt | null
       // How long the prompt cache lives, in milliseconds, as the session has shown it.
       cacheTtl: number

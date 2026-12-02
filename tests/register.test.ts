@@ -154,6 +154,20 @@ async function shows($: Engine, pattern: RegExp, bodyColumns = 140, isWorking = 
   return (await found($, pattern, bodyColumns, isWorking)).map(text => text !== undefined)
 }
 
+// A first prompt, written to the cache.
+const WROTE: TurnUsage = { model: 'opus', input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 30_000, output_tokens: 500 }
+
+// The model's answer to a request, having written the first prompt to the cache.
+async function* answered(_$: unknown, e: { turnId: string; index: number }) {
+  return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn' as const, usage: WROTE }
+}
+
+// The turn's first request, run until answered.
+async function request($: Engine, turnId: string, agentId?: string) {
+  const stream = $.turn.step({ turnId, index: 0, model: 'opus', messageCount: 2, agentId })
+  while (!(await stream.next()).done);
+}
+
 describe('register', () => {
   test('two lines: state above, what is happening below, details shed to fit', async ($, on) => {
     const clock = mock.clock(on, { now: START })
@@ -456,11 +470,18 @@ describe('register', () => {
     const clock = mock.clock(on, { now: START })
     session(on)
     const colorOf = async (pattern: RegExp) => (await found($, pattern)).map(text => text?.props.color)
+    on('turn.step', answered)
 
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
     expect(await shows($, /cache/)).toEqual([false, false])
     await $.turn.start({ text: 'go', turnId: 't1' })
+    // A turn whose request got no answer leaves no cache to show.
     await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1' })
+    await clock.advance(55 * 60_000)
+    expect(await shows($, /cache/)).toEqual([false, false])
+    await $.turn.start({ text: 'go', turnId: 't2' })
+    await request($, 't2')
+    await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId: 't2' })
 
     // With time to spare there is nothing to show.
     await clock.advance(8 * 60_000)
@@ -475,7 +496,7 @@ describe('register', () => {
   test('the cache countdown follows how long the cache was seen to live', async ($, on) => {
     const clock = mock.clock(on, { now: START })
     session(on)
-    let usage: TurnUsage = { model: 'opus', input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 30_000, output_tokens: 500 }
+    let usage = WROTE
     on('turn.step', async function* (_$, e) {
       return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage }
     })
@@ -485,8 +506,7 @@ describe('register', () => {
       usage = { ...usage, cache_read_input_tokens: read, cache_creation_input_tokens: written }
       const turnId = `t${clock.now()}`
       if (!agentId) await $.turn.start({ text: 'go', turnId })
-      const stream = $.turn.step({ turnId, index: 0, model: 'opus', messageCount: 2, agentId })
-      while (!(await stream.next()).done);
+      await request($, turnId, agentId)
       if (!agentId) await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId })
     }
 
@@ -508,6 +528,29 @@ describe('register', () => {
     expect(await shows($, /cache/)).toEqual([false, false])
     await clock.advance(55 * 60_000)
     expect(await shows($, /^cache 5m$/)).toEqual([true, true])
+  })
+
+  test('the cache countdown runs from when the last request was sent, not from its answer', async ($, on) => {
+    const clock = mock.clock(on, { now: START })
+    session(on)
+    // The answer takes a minute and a half to come.
+    on('turn.step', async function* (_$, e) {
+      await clock.advance(90 * SECOND)
+      return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn' as const, usage: WROTE }
+    })
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await request($, 't1')
+    await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 90 * SECOND, isAborted: false, turnId: 't1' })
+
+    // Sent at 0:00, so the hour's cache goes at 1:00, not at 1:01:30.
+    await clock.advance(54 * 60_000 + 30 * SECOND)
+    expect(await shows($, /^cache 4m$/)).toEqual([true, true])
+    await clock.advance(3 * 60_000)
+    expect(await shows($, /^cache 1m$/)).toEqual([true, true])
+    await clock.advance(60_000)
+    expect(await shows($, /^cache cold$/)).toEqual([true, true])
   })
 
   test('with no limit to show, the cost shows instead; a gateway spend limit shows as a limit', async ($, on) => {
@@ -600,6 +643,7 @@ describe('register', () => {
       if (e.tool === 'Read' && e.file_path === '/nowhere') return { result: 'no such file', isError: true as const }
       return { result: {} }
     })
+    on('turn.step', answered)
 
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
     await $.turn.start({ text: 'go', turnId: 't1' })
@@ -615,6 +659,8 @@ describe('register', () => {
     const fromWorkflow = { tool: 'Read' as const, file_path: '/work/app/a.ts', agentId: 'w-a' }
     await $.tool.call(fromWorkflow)
     await clock.advance(20 * 60_000)
+    // The last request answered before the one that failed starts the cache's clock.
+    await request($, 't1')
     percentUsed = 60
     await $.classic.StopFailure({ error: 'overloaded' })
     await $.turn.complete({ reason: 'error', answer: '', durationMs: 1, isAborted: false, turnId: 't1' })
@@ -776,6 +822,7 @@ describe('register', () => {
 
     on('turn.start', ($, e) => ({ turnId: e.turnId }))
     on('turn.complete', () => ({ text: '' }))
+    on('turn.step', answered)
     on('tool.call', () => ({ result: {} }))
 
     await $.session.start({ surface: 'vscode', isInteractive: true, cwd: '/work/app' })
@@ -784,6 +831,7 @@ describe('register', () => {
 
     // Between the calls of a turn the line stays the working one: no idle-only cache segment.
     await $.turn.start({ text: 'go', turnId: 't1' })
+    await request($, 't1')
     await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1' })
     await clock.advance(55 * 60_000)
     expect(lines.at(-1)).toContain('cache 5m')
@@ -915,9 +963,11 @@ describe('register', () => {
     session(on)
     on('tool.call', () => ({ result: {} }))
     on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+    on('turn.step', answered)
 
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
     await $.turn.start({ text: 'go', turnId: 't1' })
+    await request($, 't1')
     await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'Fix auth bug', status: 'in_progress', activeForm: 'Fixing' }] })
     await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1' })
     await clock.advance(55 * 60_000)
