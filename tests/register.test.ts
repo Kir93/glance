@@ -13,6 +13,7 @@ const band = (surface: 'terminal' | 'desktop', bodyColumns: number, isWorking = 
     surface,
     props: {
       hasSurvey: false,
+      isCollapsed: false,
       isWorking,
       maxRows: 10,
       bodyColumns: surface === 'desktop' ? Math.floor((bodyColumns - 2) / 1.2) + 2 : bodyColumns,
