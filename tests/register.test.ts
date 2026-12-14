@@ -61,6 +61,22 @@ const git =
 
 type Reading = { percentUsed: number; resetsAt: string }
 
+// A subagent at work, as `$.agent.list()` lists one; glance reads only its id, type and status.
+const runningAgent = (id: string, description: string, type: string): AgentInfo => ({
+  id,
+  description,
+  type,
+  status: 'running',
+  kind: 'local_agent',
+  taskStatus: 'running',
+  label: description,
+  startTime: START,
+  cwd: '/work/app',
+  tokenCount: 0,
+  tokenSamples: [],
+  hasRow: true,
+})
+
 // The session the scenarios below start from: 38% context, both limits, $1.50 spent, a clean
 // `main`, and the agents and 5-hour reading given; `rateLimits`, when given, stands for both limits.
 function session(
@@ -228,7 +244,7 @@ describe('register', () => {
         { content: 'Add tests', status: 'completed', activeForm: 'Adding' },
       ],
     })
-    running = [{ id: 'a1', description: 'Find auth code', type: 'Explore', status: 'running' }]
+    running = [runningAgent('a1', 'Find auth code', 'Explore')]
     await clock.advance(45_000)
 
     for (const surface of ['terminal', 'desktop'] as const) {
@@ -318,7 +334,7 @@ describe('register', () => {
 
   test('a workflow shows with its agents at work while it runs', async ($, on) => {
     const clock = mock.clock(on, { now: START })
-    session(on, { agents: [{ id: 'sub', description: 'Find', type: 'Explore', status: 'running' }] })
+    session(on, { agents: [runningAgent('sub', 'Find', 'Explore')] })
     on('classic.Stop', () => ({}))
     const names = ['review-changes', 'audit']
     on('tool.call', ($, e) => {
@@ -628,7 +644,7 @@ describe('register', () => {
     const clock = mock.clock(on, { now: START })
     let percentUsed = 40
     session(on, {
-      agents: [{ id: 'sub', description: 'Find', type: 'Explore', status: 'running' }],
+      agents: [runningAgent('sub', 'Find', 'Explore')],
       fiveHour: () => ({ percentUsed, resetsAt: '2026-10-06T02:20:00Z' }),
       repo: {
         status: ' M a.ts\n M b.ts\n M c.ts\n',
@@ -863,7 +879,7 @@ describe('register', () => {
 
   test('a git command that fails at the start leaves the clocks running', async ($, on) => {
     const clock = mock.clock(on, { now: START })
-    session(on, { agents: [{ id: 'sub', description: 'Find', type: 'Explore', status: 'running' }], repo: { hanging: ['status'] } })
+    session(on, { agents: [runningAgent('sub', 'Find', 'Explore')], repo: { hanging: ['status'] } })
 
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
     await clock.advance(2 * 60_000)
