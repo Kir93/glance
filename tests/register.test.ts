@@ -1031,4 +1031,53 @@ describe('register', () => {
     await $.classic.Stop({ stop_hook_active: false, background_tasks: [], session_crons: [] })
     expect(await shows($, /^wake $/)).toEqual([false, false])
   })
+  test(
+    'with a usage file set, the 5-hour and 7-day limits are written to it, again only when they change or a minute on',
+    { options: { usageFile: '~/.cache/usage.json' } },
+    async ($, on) => {
+      const clock = mock.clock(on, { now: START })
+      let percent = 41
+      session(on, { fiveHour: () => ({ percentUsed: percent, resetsAt: '2026-10-06T02:15:00Z' }) })
+      on('tool.call', () => ({ result: {} }))
+      on('env.get', () => ({ value: '/Users/me' }))
+      const writes: { path: string; text: string }[] = []
+      on('fs.write', (_$, e) => {
+        writes.push({ path: e.path, text: e.text })
+        return { value: undefined }
+      })
+
+      await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+      expect(writes.map(w => w.path)).toEqual(['/Users/me/.cache/usage.json'])
+      expect(JSON.parse(writes[0]?.text ?? '')).toEqual({
+        ts: START / SECOND,
+        five_hour: { used_percentage: 41, resets_at: Date.parse('2026-10-06T02:15:00Z') / SECOND },
+        seven_day: { used_percentage: 20, resets_at: Date.parse('2026-10-09T00:00:00Z') / SECOND },
+      })
+      await $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
+      expect(writes).toHaveLength(1)
+      percent = 43
+      await $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
+      expect(writes).toHaveLength(2)
+      expect(JSON.parse(writes[1]?.text ?? '').five_hour.used_percentage).toBe(43)
+      await clock.advance(61 * SECOND)
+      await $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
+      expect(writes).toHaveLength(3)
+    },
+  )
+
+  test('without a usage file, glance writes no file', async ($, on) => {
+    mock.clock(on, { now: START })
+    session(on)
+    on('tool.call', () => ({ result: {} }))
+    let wrote = 0
+    on('fs.write', () => {
+      wrote++
+      return { value: undefined }
+    })
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+    await $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
+    expect(wrote).toBe(0)
+  })
+
 })

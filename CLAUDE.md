@@ -64,7 +64,8 @@ Commit, push and anything else public wait for an explicit request.
 - Don't let the HUD affect a tool call. Instead, await nothing before `next(e)` in `tool.call` and route the mod's
   own failures to `.catch`. It never denies or rewrites a call.
 - Don't add network calls or file writes. Instead, read from `$.session`, `$.agent` and read-only `git` through
-  `$.process.run`; the README promises this.
+  `$.process.run`; the README promises this. The one write is the opt-in `usageFile` option (README "Usage file"),
+  which writes nothing while it is empty.
 - Don't draw a tree a surface may refuse. Instead, cover every new element or color in the test on both `terminal`
   and `desktop`; a refused tree only shows up in the debug log.
 - Don't move the prompt. Instead, keep the HUD to exactly two lines — Claude's budget on the first, the work on the

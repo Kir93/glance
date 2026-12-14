@@ -13,7 +13,7 @@
 // VS Code draws no band above the prompt, so there the two lines, joined and without color, are
 // pinned as this plugin's status line instead.
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, TurnUsage } from 'claude-code'
+import type { EngineInterface, Register, SessionRateLimit, TurnUsage } from 'claude-code'
 
 import type {
   GlanceActivity,
@@ -123,7 +123,14 @@ type Snapshot = {
   at: number
 }
 
-export const register: Register = on => {
+// The `usageFile` option: a file the 5-hour and 7-day limits are written to, for scripts that pace
+// themselves against the plan. Unset, glance writes no file. Set again by each load.
+let usageFile = ''
+let lastUsage = { key: '', at: -Infinity }
+
+export const register: Register = (on, options) => {
+  usageFile = typeof options?.usageFile === 'string' ? options.usageFile.trim() : ''
+  lastUsage = { key: '', at: -Infinity }
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     await update($, compactWindow, () => null)
@@ -583,7 +590,26 @@ async function readUsage($: EngineInterface) {
       return [{ window: name, percent: r.percentUsed, resetsAt: r.resetsAt, readAt: at, samples }]
     }),
   )
+  if (usageFile) await writeUsage($, usage.rateLimits, at).catch(() => undefined)
   await stamp($)
+}
+
+// Writes the limits to the usage file in the shape scripts already read: `ts` and `resets_at` in epoch
+// seconds, `used_percentage` 0–100, a window left out when the session has no reading of it. Rewritten
+// when a figure changes, else at most once a minute, so a reader can tell how fresh it is.
+async function writeUsage($: EngineInterface, rateLimits: readonly SessionRateLimit[], at: number) {
+  const windows: Record<string, { used_percentage: number; resets_at: number | null }> = {}
+  for (const kind of ['five_hour', 'seven_day'] as const) {
+    const r = rateLimits.find(l => l.kind === kind)
+    if (!r) continue
+    const resets = r.resetsAt ? Date.parse(r.resetsAt) : NaN
+    windows[kind] = { used_percentage: r.percentUsed, resets_at: Number.isNaN(resets) ? null : resets / SECOND }
+  }
+  const key = JSON.stringify(windows)
+  if (key === '{}' || (key === lastUsage.key && at - lastUsage.at < MINUTE)) return
+  lastUsage = { key, at }
+  const path = usageFile.startsWith('~/') ? `${(await $.env.get('HOME')) ?? ''}${usageFile.slice(1)}` : usageFile
+  await $.fs.write(path, JSON.stringify({ ts: at / SECOND, ...windows }))
 }
 
 // The window the context is measured against: the model's, or the smaller one auto-compaction runs

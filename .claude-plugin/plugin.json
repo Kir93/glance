@@ -6,5 +6,13 @@
   "author": {
     "name": "Kir93"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "userConfig": {
+    "usageFile": {
+      "type": "string",
+      "title": "Usage file",
+      "description": "Write the 5-hour and 7-day limits to this JSON file (a path, ~ allowed) whenever they change and at most once a minute otherwise, for scripts that pace themselves against the plan. Empty writes nothing.",
+      "default": ""
+    }
+  }
 }

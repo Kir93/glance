@@ -72,7 +72,7 @@ in the session says how long the prompt cache lives, five minutes or an hour, so
 learns from the token counts of the session's own requests: when a turn's first request is sent between five minutes and
 an hour after the last answered one and reads the last prompt back from the cache, the cache lives an hour; when it has to
 write the prompt anew, five minutes. glance draws through the band above the prompt. It makes no network calls, writes
-no files, and never blocks or changes a tool call.
+no files unless you set the usage file below, and never blocks or changes a tool call.
 
 ## Requirements
 
@@ -108,6 +108,24 @@ To update by hand:
 ```
 
 glance itself makes no network calls, update checks included.
+
+### Usage file (optional)
+
+Scripts that pace themselves against the plan, such as a long batch of headless runs, can read the 5-hour and 7-day
+limits from a file. Set the plugin's `usageFile` option to a path (`~` allowed), then start a new session:
+
+```bash
+echo '{"usageFile": "~/.cache/claude-usage.json"}' | claude plugin configure glance@glance --values-stdin
+```
+
+glance then writes the limits each time it reads them and a figure has changed, and at most once a minute otherwise:
+
+```json
+{"ts": 1797224400, "five_hour": {"used_percentage": 41, "resets_at": 1797232500}, "seven_day": {"used_percentage": 20, "resets_at": 1797465600}}
+```
+
+`ts` and `resets_at` are epoch seconds, and a window the session has no reading of is left out. The file is written
+only while a session runs, so a reader should check `ts`. Left empty, the default, glance writes no file.
 
 ## Where it shows
 
