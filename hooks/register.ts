@@ -606,9 +606,11 @@ async function writeUsage($: EngineInterface, rateLimits: readonly SessionRateLi
     windows[kind] = { used_percentage: r.percentUsed, resets_at: Number.isNaN(resets) ? null : resets / SECOND }
   }
   const key = JSON.stringify(windows)
-  if (key === '{}' || (key === lastUsage.key && at - lastUsage.at < MINUTE)) return
+  // A slower concurrent reading landing after a newer one is stale, as for the limits above: it writes nothing.
+  if (key === '{}' || at < lastUsage.at || (key === lastUsage.key && at - lastUsage.at < MINUTE)) return
   lastUsage = { key, at }
   const path = usageFile.startsWith('~/') ? `${(await $.env.get('HOME')) ?? ''}${usageFile.slice(1)}` : usageFile
+  if (lastUsage.at > at) return
   await $.fs.write(path, JSON.stringify({ ts: at / SECOND, ...windows }))
 }
 

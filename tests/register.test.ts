@@ -1081,6 +1081,49 @@ describe('register', () => {
     },
   )
 
+  test(
+    'with a usage file set, an older reading that finishes after a newer one does not write over it',
+    { options: { usageFile: '~/.cache/usage.json' } },
+    async ($, on) => {
+      const clock = mock.clock(on, { now: START })
+      let percent = 50
+      session(on, { fiveHour: () => ({ percentUsed: percent, resetsAt: '2026-10-06T02:15:00Z' }) })
+      on('tool.call', () => ({ result: {} }))
+      let hold = false
+      let entered = () => {}
+      let release = () => {}
+      on('env.get', async () => {
+        if (hold) {
+          hold = false
+          entered()
+          await new Promise<void>(resolve => (release = resolve))
+        }
+        return { value: '/Users/me' }
+      })
+      const writes: number[] = []
+      on('fs.write', (_$, e) => {
+        writes.push(JSON.parse(e.text).five_hour.used_percentage)
+        return { value: undefined }
+      })
+
+      await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/app' })
+      expect(writes).toEqual([50])
+      // The older reading (51%) stalls before its write; a newer one (95%) writes meanwhile.
+      percent = 51
+      hold = true
+      const reached = new Promise<void>(resolve => (entered = resolve))
+      const older = $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
+      await reached
+      await clock.advance(SECOND)
+      percent = 95
+      await $.tool.call({ tool: 'Read', file_path: '/work/app/a.ts' })
+      expect(writes).toEqual([50, 95])
+      release()
+      await older
+      expect(writes).toEqual([50, 95])
+    },
+  )
+
   test('without a usage file, glance writes no file', async ($, on) => {
     mock.clock(on, { now: START })
     session(on)
